@@ -15,6 +15,9 @@ function fakeRes() {
     setHeader(name, value) {
       this.headers[name] = value;
     },
+    getHeader(name) {
+      return this.headers[name];
+    },
     status(code) {
       this.statusCode = code;
       return this;
@@ -84,6 +87,26 @@ describe('enforceRateLimit', () => {
 
     const again = fakeRes();
     assert.equal(await enforceRateLimit(fakeReq('10.1.1.1'), again, options), true);
+  });
+
+  it('reports the tightest window when several are stacked', async () => {
+    const res = fakeRes();
+    const req = fakeReq('10.3.3.3');
+
+    await enforceRateLimit(req, res, {
+      bucket: 'test-minute',
+      limit: 6,
+      windowSeconds: 60,
+    });
+    await enforceRateLimit(req, res, {
+      bucket: 'test-day',
+      limit: 150,
+      windowSeconds: 86_400,
+    });
+
+    // The roomy daily window must not hide the minute window's 5 left.
+    assert.equal(res.headers['X-RateLimit-Limit'], '6');
+    assert.equal(res.headers['X-RateLimit-Remaining'], '5');
   });
 
   it('publishes the remaining quota', async () => {

@@ -115,14 +115,29 @@ export async function hitRateLimit(req, { bucket, limit, windowSeconds }) {
 }
 
 /**
+ * Report the tightest quota seen so far on this response.
+ *
+ * An endpoint may stack several windows — a per-minute and a per-day one.
+ * Writing the headers unconditionally let the later, roomier window overwrite
+ * the stricter one, so a caller one request away from a 429 was told it had
+ * 148 left.
+ */
+function publishQuotaHeaders(res, result) {
+  const previous = Number(res.getHeader?.('X-RateLimit-Remaining'));
+  if (Number.isFinite(previous) && previous <= result.remaining) return;
+
+  res.setHeader('X-RateLimit-Limit', String(result.limit));
+  res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+}
+
+/**
  * Apply `hitRateLimit` and answer 429 when the caller is over quota.
  * Returns true when the request was answered and the handler must stop.
  */
 export async function enforceRateLimit(req, res, options) {
   const result = await hitRateLimit(req, options);
 
-  res.setHeader('X-RateLimit-Limit', String(result.limit));
-  res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+  publishQuotaHeaders(res, result);
 
   if (result.allowed) return false;
 
