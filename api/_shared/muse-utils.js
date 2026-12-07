@@ -1,25 +1,55 @@
 import { timingSafeEqual } from 'crypto';
 
-export const MAX_PROMPT_LENGTH = 2000;
-export const MAX_TOKENS = 500;
+export const MAX_PROMPT_LENGTH = 8000;
+export const MAX_TOKENS = 1000;
 export const TEMPERATURE = 0.7;
 export const PREMIUM_KEY_HEADER = 'x-premium-key';
+
+/** Seconds a throttled or exhausted caller should wait before trying again. */
+export const RETRY_AFTER_SECONDS = 20;
 
 const CORS_ALLOW_HEADERS = 'Content-Type, X-Premium-Key';
 const CORS_ALLOW_METHODS = 'POST, OPTIONS';
 
-/** Set CORS headers and handle browser preflight. Returns true if OPTIONS was handled. */
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://samandari.dev',
+  'https://www.samandari.dev',
+];
+
+/** Browser origins allowed to call the public chat endpoint. */
+export function allowedOrigins() {
+  const configured = (process.env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  return configured.length > 0 ? configured : DEFAULT_ALLOWED_ORIGINS;
+}
+
+/**
+ * Set CORS headers for an allow-listed browser origin and handle preflight.
+ *
+ * Returns `{ preflightHandled, allowed, origin }`. `allowed` is false for a
+ * request carrying no `Origin` header or one that is not on the list; the
+ * caller decides whether that is fatal.
+ */
 export function applyCors(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  const allowed =
+    typeof origin === 'string' && allowedOrigins().includes(origin);
+
+  if (allowed) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', CORS_ALLOW_METHODS);
   res.setHeader('Access-Control-Allow-Headers', CORS_ALLOW_HEADERS);
 
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
-    return true;
+    res.status(allowed ? 204 : 403).end();
+    return { preflightHandled: true, allowed, origin };
   }
 
-  return false;
+  return { preflightHandled: false, allowed, origin };
 }
 
 export const DEFAULT_PROMPT =
@@ -27,11 +57,16 @@ export const DEFAULT_PROMPT =
   'It could be a poetic thought, a melody idea, a visual prompt for an artist, ' +
   'or a unique story concept. Make it intriguing and concise.';
 
-/** Abort fetch after the given timeout in milliseconds. */
+/**
+ * Abort a fetch after [ms].
+ *
+ * The caller must invoke `cancel()` once the request settles: a pending timer
+ * keeps a serverless function's event loop awake long after it has answered.
+ */
 export function abortAfter(ms) {
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), ms);
-  return controller.signal;
+  const timer = setTimeout(() => controller.abort(), ms);
+  return { signal: controller.signal, cancel: () => clearTimeout(timer) };
 }
 
 /** Pause execution for the given duration in milliseconds. */
@@ -45,24 +80,46 @@ export function stripMarkdownFences(content) {
 }
 
 /**
- * Resolve the prompt from GET (default) or POST body.
- * Returns `{ prompt }` or `{ error, status }`.
+ * Extract the outermost JSON object from a model answer, or null.
+ *
+ * Models routinely wrap requested JSON in a sentence. Every client was
+ * re-implementing this slice, and the ones that did not simply failed.
+ */
+export function extractJsonObject(text) {
+  if (typeof text !== 'string') return null;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  return text.slice(start, end + 1);
+}
+
+/**
+ * Resolve the prompt from the POST body, falling back to [DEFAULT_PROMPT].
+ *
+ * Returns `{ prompt, truncated }` or `{ error, status }`. `truncated` travels
+ * back to the caller: cutting a prompt in silence makes the model answer on
+ * half a context while the client believes it sent everything.
  */
 export function resolvePrompt(req, maxLength = MAX_PROMPT_LENGTH) {
-  let prompt = DEFAULT_PROMPT;
+  const raw = req.body?.prompt;
 
-  if (req.method === 'POST' && req.body?.prompt) {
-    if (typeof req.body.prompt !== 'string') {
-      return { error: 'prompt must be a string', status: 400 };
-    }
-
-    prompt = req.body.prompt.trim().slice(0, maxLength);
-    if (!prompt) {
-      return { error: 'prompt cannot be empty', status: 400 };
-    }
+  if (raw === undefined || raw === null) {
+    return { prompt: DEFAULT_PROMPT, truncated: false };
   }
 
-  return { prompt };
+  if (typeof raw !== 'string') {
+    return { error: 'prompt must be a string', status: 400 };
+  }
+
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { error: 'prompt cannot be empty', status: 400 };
+  }
+
+  return {
+    prompt: trimmed.slice(0, maxLength),
+    truncated: trimmed.length > maxLength,
+  };
 }
 
 function isValidSecret(provided, expected) {

@@ -1,11 +1,9 @@
-import fetch from 'node-fetch';
-
+import { callChatCompletion, wantsJsonOnly } from './_shared/chat-client.js';
+import { OPENAI_URL } from './_shared/me-chat-utils.js';
 import {
-  TEMPERATURE,
-  abortAfter,
+  RETRY_AFTER_SECONDS,
   resolvePrompt,
   sleep,
-  stripMarkdownFences,
   validatePremiumKey,
 } from './_shared/muse-utils.js';
 
@@ -14,7 +12,6 @@ export const config = {
   maxDuration: 60,
 };
 
-const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_MODEL = process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
 const ALLOWED_MODELS = (
   process.env.OPENAI_ALLOWED_MODELS ?? 'gpt-4o-mini,gpt-4o,gpt-4.1-mini,gpt-4.1'
@@ -22,10 +19,18 @@ const ALLOWED_MODELS = (
   .split(',')
   .map((model) => model.trim())
   .filter(Boolean);
-const MAX_TOKENS = 2000;
+
+// Paid models are asked for longer answers than the free ones, hence a budget
+// of its own instead of shadowing the shared MAX_TOKENS.
+const PREMIUM_MAX_TOKENS = 2000;
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 2000;
+
+// Three 30s attempts plus their pauses could outrun `maxDuration`: Vercel then
+// killed the function and the caller got a platform 504 instead of the error
+// below. Stop before that line.
+const TOTAL_BUDGET_MS = 50_000;
 
 function resolveModel(req) {
   if (!ALLOWED_MODELS.includes(DEFAULT_MODEL)) {
@@ -59,42 +64,6 @@ function resolveModel(req) {
   return { model };
 }
 
-async function callOpenAI(prompt, apiKey, model) {
-  const res = await fetch(OPENAI_URL, {
-    method: 'POST',
-    signal: abortAfter(FETCH_TIMEOUT_MS),
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: 'user', content: prompt }],
-      max_tokens: MAX_TOKENS,
-      temperature: TEMPERATURE,
-    }),
-  });
-
-  if (res.status === 429) {
-    return { retry: true, status: 429 };
-  }
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    return { retry: res.status >= 500, status: res.status, error: text };
-  }
-
-  const data = await res.json();
-  let content = data?.choices?.[0]?.message?.content?.trim();
-
-  if (!content) {
-    return { retry: true, status: 200, error: 'Empty response from model' };
-  }
-
-  content = stripMarkdownFences(content);
-  return { ok: true, muse: content, model };
-}
-
 export default async function handler(req, res) {
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -102,9 +71,7 @@ export default async function handler(req, res) {
 
   const auth = validatePremiumKey(req);
   if (!auth.ok) {
-    if (auth.log) {
-      console.error(`[get-muse-premium] ${auth.log}`);
-    }
+    if (auth.log) console.error(`[get-muse-premium] ${auth.log}`);
     return res.status(auth.status).json({ error: auth.error });
   }
 
@@ -121,52 +88,60 @@ export default async function handler(req, res) {
 
   const modelResolved = resolveModel(req);
   if (modelResolved.error) {
-    if (modelResolved.log) {
-      console.error(`[get-muse-premium] ${modelResolved.log}`);
-    }
+    if (modelResolved.log) console.error(`[get-muse-premium] ${modelResolved.log}`);
     return res.status(modelResolved.status).json({ error: modelResolved.error });
   }
   const { model } = modelResolved;
 
+  const jsonOnly = wantsJsonOnly(req);
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    if (Date.now() >= deadline) break;
+
     try {
-      const result = await callOpenAI(resolved.prompt, apiKey, model);
+      const result = await callChatCompletion({
+        url: OPENAI_URL,
+        apiKey,
+        model,
+        prompt: resolved.prompt,
+        maxTokens: PREMIUM_MAX_TOKENS,
+        timeoutMs: FETCH_TIMEOUT_MS,
+        jsonOnly,
+      });
 
       if (result.ok) {
         return res.status(200).json({
           muse: result.muse,
           model: result.model,
           tier: 'premium',
+          truncated: resolved.truncated,
         });
       }
 
-      if (result.retry && attempt < MAX_RETRIES) {
+      if (!result.retry) {
         console.error(
-          `[get-muse-premium] ${model} → ${result.status}, retrying...`,
+          `[get-muse-premium] ${model} failed (${result.status}): ${result.error}`,
         );
-        await sleep(RETRY_DELAY_MS);
-        continue;
+        return res.status(502).json({ error: 'AI provider returned an error' });
       }
 
-      console.error(
-        `[get-muse-premium] ${model} failed (${result.status}): ${result.error}`,
-      );
-      return res.status(502).json({ error: 'AI provider returned an error' });
+      console.error(`[get-muse-premium] ${model} → ${result.status}, retrying`);
     } catch (err) {
-      if (err.name === 'AbortError') {
-        console.error(`[get-muse-premium] ${model} timed out`);
-      } else {
-        console.error(`[get-muse-premium] exception:`, err.message);
-      }
-
-      if (attempt < MAX_RETRIES) {
-        await sleep(RETRY_DELAY_MS);
-        continue;
-      }
+      const reason = err.name === 'AbortError' ? 'timed out' : err.message;
+      console.error(`[get-muse-premium] ${model} ${reason}`);
     }
+
+    if (attempt < MAX_RETRIES && Date.now() + RETRY_DELAY_MS < deadline) {
+      await sleep(RETRY_DELAY_MS);
+      continue;
+    }
+    break;
   }
 
+  res.setHeader('Retry-After', String(RETRY_AFTER_SECONDS));
   return res.status(503).json({
     error: 'Premium AI service is temporarily unavailable. Please retry shortly.',
+    retryAfter: RETRY_AFTER_SECONDS,
   });
 }

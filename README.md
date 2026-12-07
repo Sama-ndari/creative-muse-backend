@@ -1,25 +1,35 @@
 # Creative Muse Backend
 
-Lightweight Vercel serverless API that proxies AI prompts through [OpenRouter](https://openrouter.ai). Used by **E-Sama** and **Velora** Flutter apps for AI-powered message generation.
+Lightweight Vercel serverless API that proxies AI prompts to [OpenRouter](https://openrouter.ai) and OpenAI.
 
 ## How it works
 
 ```
-Flutter app  --->  /api/get-muse          --->  OpenRouter  --->  Free AI models
-             --->  /api/get-muse-premium  --->  OpenAI      --->  GPT-4o / GPT-4o-mini
-             POST {prompt}
+Velora, Console (apps)  --->  /api/get-muse          --->  OpenRouter  --->  free models
+Portfolio (browser)     --->  /api/me-chat           --->  OpenAI      --->  gpt-4o-mini
+Server-side callers     --->  /api/get-muse-premium  --->  OpenAI      --->  GPT-4o family
+Monitoring              --->  /api/health            --->  model catalogue check
 ```
 
-The handler tries multiple models with automatic fallback:
+### Who may call what
 
-| Priority | Model | Cost |
-|----------|-------|------|
-| 1 | `mistralai/mistral-small-3.1-24b-instruct:free` | Free |
-| 2 | `meta-llama/llama-3.3-70b-instruct:free` | Free |
-| 3 | `google/gemma-3-27b-it:free` | Free |
-| 4 | `mistralai/mistral-nemo` | ~$0.02/1M tokens |
+| Endpoint | Caller | How it is protected |
+|----------|--------|---------------------|
+| `/api/get-muse` | Velora, Console | Open — these ship to users and cannot hold a secret. Per-IP quota: **20/min** |
+| `/api/me-chat` | Portfolio, in a browser | `Origin` allow-list + per-IP quota: **15/min** |
+| `/api/get-muse-premium` | Server-side only | `X-Premium-Key`. Never put this key in a browser or an app |
+| `/api/health` | Anyone | Read-only, costs no AI quota |
 
-If a free model is rate-limited (429), it falls back to the next one automatically.
+**Never ship `PREMIUM_API_KEY` to a browser or a mobile app.** Anything a client sends is readable by whoever runs that client, and this key unlocks paid GPT-4o calls on your own billing.
+
+### Free model fallback
+
+`/api/get-muse` walks `FREE_MODELS` in order until one answers, three rounds at
+most, inside a 24 s budget.
+
+Free slugs get retired without notice and OpenRouter answers 404 for a dead one
+instantly, so a stale list silently shrinks the chain. Check
+`/api/health` before touching `api/_shared/models.js`.
 
 ## API
 
@@ -31,25 +41,27 @@ If a free model is rate-limited (429), it falls back to the next one automatical
 { "prompt": "Write a professional notification in FR/EN/SW..." }
 ```
 
+Add `"format": "json"` to get only the JSON object back, with any surrounding
+prose stripped server-side.
+
 **Response (200):**
 
 ```json
-{ "muse": "AI-generated text", "model": "mistralai/mistral-nemo" }
+{ "muse": "AI-generated text", "model": "google/gemma-4-26b-a4b-it:free", "truncated": false }
 ```
+
+`truncated` is true when the prompt was longer than `MAX_PROMPT_LENGTH` and the
+server cut it — the model then answered on a partial context.
 
 **Errors:**
 
 | Status | Meaning |
 |--------|---------|
 | 400 | Invalid or empty prompt |
-| 405 | Wrong HTTP method |
+| 405 | Wrong HTTP method — **GET is refused**, it used to spend quota for free |
+| 429 | Per-IP quota exceeded; see `Retry-After` |
 | 500 | Server misconfiguration (missing API key) |
-| 502 | AI provider returned an error |
-| 503 | All models temporarily unavailable |
-
-### `GET /api/get-muse`
-
-Returns a random creative idea using the default prompt.
+| 503 | All models temporarily unavailable; see `Retry-After` |
 
 ### `POST /api/get-muse-premium`
 
@@ -95,15 +107,12 @@ Returns a random creative idea using the default prompt and default premium mode
 
 ### `POST /api/me-chat`
 
-Personal AI clone chat (multi-turn, RAG context). Same auth as premium.
+Personal AI clone chat (multi-turn, RAG context), called from the portfolio.
 
 Answers only questions about the person in the knowledge base (career, projects, skills, personality). Off-topic requests (general coding help, homework, unrelated topics) get a polite refusal and a contact redirect.
 
-**Required header:**
-
-```
-X-Premium-Key: your-secret-premium-key
-```
+**Auth:** none. A browser cannot keep a secret, so the request is accepted
+only when its `Origin` is in `ALLOWED_ORIGINS` and the caller is under quota.
 
 **Request:**
 
@@ -128,14 +137,33 @@ X-Premium-Key: your-secret-premium-key
 | Status | Meaning |
 |--------|---------|
 | 400 | Invalid message or history |
-| 401 | Missing or invalid `X-Premium-Key` |
+| 403 | `Origin` missing or not allow-listed |
 | 405 | Wrong HTTP method |
+| 429 | Per-IP quota exceeded |
 | 500 | Server misconfiguration |
 | 502 | OpenAI returned an error |
 
 Knowledge base: edit `api/_shared/me-knowledge.js` by hand (sections + `CUSTOM` block).
 
-**Env:** `OPENAI_API_KEY`, `PREMIUM_API_KEY`.
+**Env:** `OPENAI_API_KEY`, `ALLOWED_ORIGINS`.
+
+### `GET /api/health`
+
+Compares `FREE_MODELS` to the live OpenRouter catalogue. Costs no AI quota, so
+it is safe to poll from an uptime monitor.
+
+```json
+{
+  "ok": false,
+  "alive": 4,
+  "configured": 5,
+  "keys": { "openrouter": true, "openai": true, "premium": true },
+  "models": [{ "id": "google/gemma-4-26b-a4b-it:free", "alive": true }]
+}
+```
+
+Returns **503** as soon as one configured model has disappeared. That is the
+alarm that was missing when four of five slugs died unnoticed.
 
 ## Setup
 
@@ -157,6 +185,7 @@ Set it in Vercel: **Project Settings > Environment Variables**
 OPENROUTER_API_KEY=sk-or-v1-xxxx
 OPENAI_API_KEY=sk-xxxx
 PREMIUM_API_KEY=your-secret-premium-key
+ALLOWED_ORIGINS=https://samandari.dev,https://www.samandari.dev
 ```
 
 Optional:
@@ -164,6 +193,11 @@ Optional:
 ```
 OPENAI_MODEL=gpt-4o
 OPENAI_ALLOWED_MODELS=gpt-4o-mini,gpt-4o,gpt-4.1-mini,gpt-4.1
+
+# Shared rate-limit store. Without these the quota falls back to a counter
+# local to one serverless instance, which only stops casual abuse.
+UPSTASH_REDIS_REST_URL=https://xxxx.upstash.io
+UPSTASH_REDIS_REST_TOKEN=xxxx
 ```
 
 ### 3. Deploy
@@ -188,20 +222,34 @@ curl -X POST https://creative-muse-backend.vercel.app/api/get-muse-premium \
 
 curl -X POST https://creative-muse-backend.vercel.app/api/me-chat \
   -H "Content-Type: application/json" \
-  -H "X-Premium-Key: your-secret-premium-key" \
+  -H "Origin: https://samandari.dev" \
   -d '{"message": "What is Ijwi ry'\''Ikirundi AI?", "history": []}'
+
+curl https://creative-muse-backend.vercel.app/api/health
+```
+
+### 5. Unit tests
+
+```bash
+npm test     # pure helpers only — no network, no AI spend
+npm run check
 ```
 
 ## Configuration
 
 | File | Constant | Default | Purpose |
 |------|----------|---------|---------|
-| `api/get-muse.js` | `MODELS` | 5 free models | Ordered fallback list |
-| `api/get-muse.js` | `FETCH_TIMEOUT_MS` | 8s | Per-model timeout |
+| `api/_shared/models.js` | `FREE_MODELS` | 5 free models | Ordered fallback list — verify with `/api/health` |
+| `api/get-muse.js` | `FETCH_TIMEOUT_MS` | 12s | Per-model timeout |
+| `api/get-muse.js` | `TOTAL_BUDGET_MS` | 24s | Hard stop, below the client timeouts |
+| `api/get-muse.js` | `RATE_LIMIT` | 20/min per IP | Quota for the open endpoint |
+| `api/me-chat.js` | `RATE_LIMIT` | 15/min per IP | Quota for the browser endpoint |
 | `api/get-muse-premium.js` | `OPENAI_MODEL` | `gpt-4o-mini` | Default model when client omits `model` |
 | `api/get-muse-premium.js` | `OPENAI_ALLOWED_MODELS` | 4 GPT models | Allowlist for client `model` override |
-| `api/get-muse-premium.js` | `MAX_TOKENS` | 2000 | Max response tokens |
-| `api/_shared/muse-utils.js` | `MAX_PROMPT_LENGTH` | 2000 | Input truncation limit |
+| `api/get-muse-premium.js` | `PREMIUM_MAX_TOKENS` | 2000 | Max response tokens, paid tier |
+| `api/get-muse-premium.js` | `TOTAL_BUDGET_MS` | 50s | Hard stop, below Vercel's `maxDuration` |
+| `api/_shared/muse-utils.js` | `MAX_PROMPT_LENGTH` | 8000 | Input cut-off; reported as `truncated` |
+| `api/_shared/muse-utils.js` | `MAX_TOKENS` | 1000 | Max response tokens, free tier |
 | `api/_shared/muse-utils.js` | `TEMPERATURE` | 0.7 | Creativity level (0-2) |
 
 ## Project structure
@@ -209,13 +257,18 @@ curl -X POST https://creative-muse-backend.vercel.app/api/me-chat \
 ```
 api/
   _shared/
-    muse-utils.js         # Shared prompt parsing and helpers
+    chat-client.js        # One chat-completion call, shared by every endpoint
+    models.js             # Free model chain + OpenRouter endpoints
+    muse-utils.js         # Prompt parsing, CORS, JSON extraction, premium key
+    rate-limit.js         # Per-IP quota (Upstash, or per-instance fallback)
     me-chat-utils.js      # Personal AI chat helpers
     me-knowledge.js       # Personal AI knowledge (edit by hand)
-  get-muse.js             # Free tier (OpenRouter)
-  get-muse-premium.js     # Premium tier (OpenAI)
-  me-chat.js              # Personal AI clone chat
+  get-muse.js             # Free tier (OpenRouter), open + throttled
+  get-muse-premium.js     # Premium tier (OpenAI), key-protected
+  me-chat.js              # Portfolio chat, Origin-protected
+  health.js               # Model catalogue check
+test/                     # node:test suites for the pure helpers
 .env.example              # Required env vars
-package.json              # Dependencies
+package.json              # Dependencies and scripts
 vercel.json               # Routing config
 ```

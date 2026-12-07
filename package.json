@@ -4,5 +4,12 @@
   "type": "module",
   "dependencies": {
     "node-fetch": "^3.3.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "check": "node --check api/get-muse.js && node --check api/get-muse-premium.js && node --check api/me-chat.js && node --check api/health.js"
   }
 }

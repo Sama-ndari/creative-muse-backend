@@ -1,94 +1,76 @@
-import fetch from 'node-fetch';
-
+import { callChatCompletion, wantsJsonOnly } from './_shared/chat-client.js';
+import {
+  FREE_MODELS,
+  OPENROUTER_HEADERS,
+  OPENROUTER_URL,
+} from './_shared/models.js';
 import {
   MAX_TOKENS,
-  TEMPERATURE,
-  abortAfter,
+  RETRY_AFTER_SECONDS,
   resolvePrompt,
   sleep,
-  stripMarkdownFences,
 } from './_shared/muse-utils.js';
+import { enforceRateLimit } from './_shared/rate-limit.js';
 
 export const config = {
   api: { bodyParser: true },
   maxDuration: 60,
 };
 
-const MODELS = [
-  'nvidia/nemotron-nano-9b-v2:free',
-  'google/gemma-4-26b-a4b-it:free',
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'qwen/qwen3-coder:free',
-  'openai/gpt-oss-20b:free',
-];
-
-const FETCH_TIMEOUT_MS = 8_000;
-const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const FETCH_TIMEOUT_MS = 12_000;
 const MAX_RETRIES = 3;
-const RETRY_DELAY_MS = 2000;
+const RETRY_DELAY_MS = 1000;
 
-async function callModel(model, prompt, apiKey) {
-  const res = await fetch(OPENROUTER_URL, {
-    method: 'POST',
-    signal: abortAfter(FETCH_TIMEOUT_MS),
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://creative-muse-backend.vercel.app',
-      'X-Title': 'Creative Muse API',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: 'user', content: prompt }],
-      max_tokens: MAX_TOKENS,
-      temperature: TEMPERATURE,
-    }),
-  });
+// Velora and Console ship to users, so they cannot hold a secret and this
+// endpoint stays open. A per-IP quota is what keeps a stranger from draining
+// the free OpenRouter allowance everyone shares.
+const RATE_LIMIT = { bucket: 'get-muse', limit: 20, windowSeconds: 60 };
 
-  if (res.status === 429) return { retry: true, status: 429 };
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    return { retry: true, status: res.status, error: text };
-  }
+// Every model timing out would outlast both the Vercel function limit and the
+// caller's own timeout. Give up while the client is still listening.
+const TOTAL_BUDGET_MS = 24_000;
 
-  const data = await res.json();
-  let content = data?.choices?.[0]?.message?.content?.trim();
-  if (!content) return { retry: true, status: 200, error: 'Empty response from model' };
+async function tryAllModels({ prompt, apiKey, jsonOnly, deadline }) {
+  for (const model of FREE_MODELS) {
+    if (Date.now() >= deadline) {
+      console.error('[get-muse] time budget spent, stopping');
+      return null;
+    }
 
-  content = stripMarkdownFences(content);
-
-  return { ok: true, muse: content, model };
-}
-
-async function tryAllModels(prompt, apiKey) {
-  for (const model of MODELS) {
     try {
-      const result = await callModel(model, prompt, apiKey);
+      const result = await callChatCompletion({
+        url: OPENROUTER_URL,
+        apiKey,
+        model,
+        prompt,
+        maxTokens: MAX_TOKENS,
+        timeoutMs: FETCH_TIMEOUT_MS,
+        jsonOnly,
+        headers: OPENROUTER_HEADERS,
+      });
 
       if (result.ok) return result;
-      if (result.retry) {
-        console.error(`[get-muse] ${model} → ${result.status}, trying next`);
-        continue;
-      }
 
-      console.error(`[get-muse] ${model} failed (${result.status}): ${result.error}`);
-      continue;
+      const detail = result.error ? `: ${result.error.slice(0, 200)}` : '';
+      console.error(`[get-muse] ${model} → ${result.status}${detail}`);
     } catch (err) {
-      if (err.name === 'AbortError') {
-        console.error(`[get-muse] ${model} timed out`);
-      } else {
-        console.error(`[get-muse] ${model} exception:`, err.message);
-      }
-      continue;
+      const reason = err.name === 'AbortError' ? 'timed out' : err.message;
+      console.error(`[get-muse] ${model} ${reason}`);
     }
   }
+
   return null;
 }
 
 export default async function handler(req, res) {
-  if (req.method !== 'GET' && req.method !== 'POST') {
+  // GET used to fall back to the default prompt, which let any crawler spend
+  // the AI allowance just by loading a URL.
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Method not allowed' });
   }
+
+  if (await enforceRateLimit(req, res, RATE_LIMIT)) return;
 
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
@@ -100,22 +82,37 @@ export default async function handler(req, res) {
   if (resolved.error) {
     return res.status(resolved.status).json({ error: resolved.error });
   }
-  const { prompt } = resolved;
+
+  const jsonOnly = wantsJsonOnly(req);
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-    const result = await tryAllModels(prompt, apiKey);
+    const result = await tryAllModels({
+      prompt: resolved.prompt,
+      apiKey,
+      jsonOnly,
+      deadline,
+    });
 
     if (result?.ok) {
-      return res.status(200).json({ muse: result.muse, model: result.model });
+      return res.status(200).json({
+        muse: result.muse,
+        model: result.model,
+        truncated: resolved.truncated,
+      });
     }
 
-    if (attempt < MAX_RETRIES) {
-      console.error(`[get-muse] Attempt ${attempt}/${MAX_RETRIES} failed, retrying in ${RETRY_DELAY_MS}ms...`);
+    if (attempt < MAX_RETRIES && Date.now() + RETRY_DELAY_MS < deadline) {
+      console.error(`[get-muse] attempt ${attempt}/${MAX_RETRIES} failed, retrying`);
       await sleep(RETRY_DELAY_MS);
+      continue;
     }
+    break;
   }
 
+  res.setHeader('Retry-After', String(RETRY_AFTER_SECONDS));
   return res.status(503).json({
     error: 'All AI models are temporarily unavailable. Please retry shortly.',
+    retryAfter: RETRY_AFTER_SECONDS,
   });
 }
