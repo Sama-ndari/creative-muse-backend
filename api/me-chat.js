@@ -7,7 +7,8 @@ import {
 } from './_shared/muse-utils.js';
 import { enforceRateLimit } from './_shared/rate-limit.js';
 import {
-  DEFAULT_MODEL,
+  CHAT_MAX_TOKENS,
+  CHAT_MODEL,
   OPENAI_URL,
   buildSystemPrompt,
   parseChatRequest,
@@ -24,7 +25,12 @@ const FETCH_TIMEOUT_MS = 45_000;
 // used to send was readable in the page source, and the same key also unlocked
 // the paid endpoint. An origin check plus a per-IP quota is what actually
 // protects a public chat.
-const RATE_LIMIT = { bucket: 'me-chat', limit: 15, windowSeconds: 60 };
+const RATE_LIMIT = { bucket: 'me-chat', limit: 6, windowSeconds: 60 };
+
+// Second line of defence. Without a shared store each serverless instance
+// counts on its own, so this bounds what one warm instance can spend in a day
+// rather than stopping a distributed abuser outright.
+const DAILY_LIMIT = { bucket: 'me-chat-day', limit: 150, windowSeconds: 86_400 };
 
 async function callOpenAI(messages, apiKey) {
   const { signal, cancel } = abortAfter(FETCH_TIMEOUT_MS);
@@ -38,8 +44,9 @@ async function callOpenAI(messages, apiKey) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: DEFAULT_MODEL,
+        model: CHAT_MODEL,
         messages,
+        max_tokens: CHAT_MAX_TOKENS,
       }),
     });
 
@@ -79,6 +86,7 @@ export default async function handler(req, res) {
   }
 
   if (await enforceRateLimit(req, res, RATE_LIMIT)) return;
+  if (await enforceRateLimit(req, res, DAILY_LIMIT)) return;
 
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
@@ -109,6 +117,6 @@ export default async function handler(req, res) {
 
   return res.status(200).json({
     reply: result.reply,
-    model: DEFAULT_MODEL,
+    model: CHAT_MODEL,
   });
 }

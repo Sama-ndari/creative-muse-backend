@@ -13,16 +13,18 @@ export const config = {
 };
 
 const DEFAULT_MODEL = process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
-const ALLOWED_MODELS = (
-  process.env.OPENAI_ALLOWED_MODELS ?? 'gpt-4o-mini,gpt-4o,gpt-4.1-mini,gpt-4.1'
-)
+
+// The fallback list holds the cheap model only. An allowlist is what decides
+// how expensive a stolen key can get, so losing the env var must not quietly
+// unlock gpt-4o: widen it in the environment, deliberately.
+const ALLOWED_MODELS = (process.env.OPENAI_ALLOWED_MODELS ?? 'gpt-4o-mini')
   .split(',')
   .map((model) => model.trim())
   .filter(Boolean);
 
 // Paid models are asked for longer answers than the free ones, hence a budget
 // of its own instead of shadowing the shared MAX_TOKENS.
-const PREMIUM_MAX_TOKENS = 2000;
+const PREMIUM_MAX_TOKENS = Number(process.env.PREMIUM_MAX_TOKENS ?? 1200);
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 2000;

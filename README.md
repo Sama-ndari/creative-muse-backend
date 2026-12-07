@@ -16,7 +16,7 @@ Monitoring              --->  /api/health            --->  model catalogue check
 | Endpoint | Caller | How it is protected |
 |----------|--------|---------------------|
 | `/api/get-muse` | Velora, Console | Open — these ship to users and cannot hold a secret. Per-IP quota: **20/min** |
-| `/api/me-chat` | Portfolio, in a browser | `Origin` allow-list + per-IP quota: **15/min** |
+| `/api/me-chat` | Portfolio, in a browser | `Origin` allow-list + per-IP quota: **6/min, 150/day** |
 | `/api/get-muse-premium` | Server-side only | `X-Premium-Key`. Never put this key in a browser or an app |
 | `/api/health` | Anyone | Read-only, costs no AI quota |
 
@@ -245,8 +245,12 @@ npm run check
 | `api/get-muse.js` | `RATE_LIMIT` | 20/min per IP | Quota for the open endpoint |
 | `api/me-chat.js` | `RATE_LIMIT` | 15/min per IP | Quota for the browser endpoint |
 | `api/get-muse-premium.js` | `OPENAI_MODEL` | `gpt-4o-mini` | Default model when client omits `model` |
-| `api/get-muse-premium.js` | `OPENAI_ALLOWED_MODELS` | 4 GPT models | Allowlist for client `model` override |
-| `api/get-muse-premium.js` | `PREMIUM_MAX_TOKENS` | 2000 | Max response tokens, paid tier |
+| `api/get-muse-premium.js` | `OPENAI_ALLOWED_MODELS` | `gpt-4o-mini` | Allowlist for client `model` override — widen deliberately |
+| `api/_shared/me-chat-utils.js` | `ME_CHAT_MODEL` | `gpt-4o-mini` | Public chat model, separate from the premium default |
+| `api/_shared/me-chat-utils.js` | `ME_CHAT_MAX_TOKENS` | 500 | Answer cap on the public chat |
+| `api/_shared/me-chat-utils.js` | `MAX_HISTORY_TURNS` | 6 | Turns re-sent on every message |
+| `api/_shared/me-chat-utils.js` | `MAX_MESSAGE_LENGTH` | 1200 | Per-message cap |
+| `api/get-muse-premium.js` | `PREMIUM_MAX_TOKENS` | 1200 | Max response tokens, paid tier |
 | `api/get-muse-premium.js` | `TOTAL_BUDGET_MS` | 50s | Hard stop, below Vercel's `maxDuration` |
 | `api/_shared/muse-utils.js` | `MAX_PROMPT_LENGTH` | 8000 | Input cut-off; reported as `truncated` |
 | `api/_shared/muse-utils.js` | `MAX_TOKENS` | 1000 | Max response tokens, free tier |

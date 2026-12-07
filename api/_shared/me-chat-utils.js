@@ -3,8 +3,26 @@ import { KNOWLEDGE_CONTEXT } from './me-knowledge.js';
 export const PERSON_NAME = 'Jules Cesar Junior NDAYISENGA';
 export const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 export const DEFAULT_MODEL = process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
-export const MAX_HISTORY_TURNS = 20;
-export const MAX_MESSAGE_LENGTH = 4000;
+
+/// Model for the public portfolio chat.
+///
+/// Deliberately NOT `OPENAI_MODEL`: that one is the premium tier's default and
+/// is set to gpt-4o, roughly sixteen times the price of mini per input token.
+/// A chat anyone on the internet can trigger must not default to the expensive
+/// model, especially on an account whose spending we cannot cap.
+export const CHAT_MODEL = process.env.ME_CHAT_MODEL ?? 'gpt-4o-mini';
+
+/// Hard ceiling on the answer length.
+///
+/// The call used to send no `max_tokens` at all, so a single visitor could
+/// draw a full-length completion every time.
+export const CHAT_MAX_TOKENS = Number(process.env.ME_CHAT_MAX_TOKENS ?? 500);
+
+// Every stored turn is re-sent on every message, so these two numbers set the
+// worst-case input cost of one request. 20 turns of 4000 characters meant up
+// to ~160k characters — about 40k tokens — per visitor message.
+export const MAX_HISTORY_TURNS = 6;
+export const MAX_MESSAGE_LENGTH = 1200;
 
 const CONTACT_HINT =
   'www.samandari.dev/contact.html, cezaremardini10@gmail.com, or WhatsApp +257 77 568 903';
