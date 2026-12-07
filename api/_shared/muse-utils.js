@@ -1,7 +1,11 @@
 import { timingSafeEqual } from 'crypto';
 
 export const MAX_PROMPT_LENGTH = 8000;
-export const MAX_TOKENS = 1000;
+/// Answer cap for the free tier only — the paid endpoints carry their own.
+///
+/// Nothing is billed for these tokens, so the limit exists to keep a single
+/// generation inside the per-model timeout, not to save money.
+export const MAX_TOKENS = Number(process.env.FREE_MAX_TOKENS ?? 2000);
 export const TEMPERATURE = 0.7;
 export const PREMIUM_KEY_HEADER = 'x-premium-key';
 

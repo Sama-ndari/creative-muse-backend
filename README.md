@@ -240,8 +240,8 @@ npm run check
 | File | Constant | Default | Purpose |
 |------|----------|---------|---------|
 | `api/_shared/models.js` | `FREE_MODELS` | 5 free models | Ordered fallback list — verify with `/api/health` |
-| `api/get-muse.js` | `FETCH_TIMEOUT_MS` | 12s | Per-model timeout |
-| `api/get-muse.js` | `TOTAL_BUDGET_MS` | 24s | Hard stop, below the client timeouts |
+| `api/get-muse.js` | `FETCH_TIMEOUT_MS` | 18s | Per-model timeout |
+| `api/get-muse.js` | `TOTAL_BUDGET_MS` | 26s | Hard stop, below the 30s client timeouts |
 | `api/get-muse.js` | `RATE_LIMIT` | 20/min per IP | Quota for the open endpoint |
 | `api/me-chat.js` | `RATE_LIMIT` | 15/min per IP | Quota for the browser endpoint |
 | `api/get-muse-premium.js` | `OPENAI_MODEL` | `gpt-4o-mini` | Default model when client omits `model` |
@@ -253,7 +253,7 @@ npm run check
 | `api/get-muse-premium.js` | `PREMIUM_MAX_TOKENS` | 1200 | Max response tokens, paid tier |
 | `api/get-muse-premium.js` | `TOTAL_BUDGET_MS` | 50s | Hard stop, below Vercel's `maxDuration` |
 | `api/_shared/muse-utils.js` | `MAX_PROMPT_LENGTH` | 8000 | Input cut-off; reported as `truncated` |
-| `api/_shared/muse-utils.js` | `MAX_TOKENS` | 1000 | Max response tokens, free tier |
+| `api/_shared/muse-utils.js` | `MAX_TOKENS` | 2000 | Max response tokens, free tier (`FREE_MAX_TOKENS`) |
 | `api/_shared/muse-utils.js` | `TEMPERATURE` | 0.7 | Creativity level (0-2) |
 
 ## Project structure

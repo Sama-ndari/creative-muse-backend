@@ -17,7 +17,10 @@ export const config = {
   maxDuration: 60,
 };
 
-const FETCH_TIMEOUT_MS = 12_000;
+// A 2000-token answer on a free model takes noticeably longer to generate
+// than a short one; too tight a timeout would abort completions that were
+// about to land and send the chain hunting for another model.
+const FETCH_TIMEOUT_MS = 18_000;
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 1000;
 
@@ -27,8 +30,9 @@ const RETRY_DELAY_MS = 1000;
 const RATE_LIMIT = { bucket: 'get-muse', limit: 20, windowSeconds: 60 };
 
 // Every model timing out would outlast both the Vercel function limit and the
-// caller's own timeout. Give up while the client is still listening.
-const TOTAL_BUDGET_MS = 24_000;
+// caller's own timeout. Give up while the client is still listening: Velora
+// and Console abandon at 30 s, so this stays below it.
+const TOTAL_BUDGET_MS = 26_000;
 
 async function tryAllModels({ prompt, apiKey, jsonOnly, deadline }) {
   for (const model of FREE_MODELS) {
